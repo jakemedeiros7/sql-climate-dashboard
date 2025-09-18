@@ -1,0 +1,395 @@
+-- SQL Climate Dashboard Query Collection
+-- Demonstrates advanced SQL techniques for portfolio showcase
+
+-- =============================================================================
+-- 1. DATABASE SCHEMA SETUP
+-- =============================================================================
+
+-- Cities dimension table
+CREATE TABLE IF NOT EXISTS cities (
+    city_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    city_name VARCHAR(100) NOT NULL,
+    continent_name VARCHAR(50) NOT NULL,
+    latitude DECIMAL(10, 8),
+    longitude DECIMAL(11, 8),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(city_name, continent_name)
+);
+
+-- Rainfall fact table with proper constraints
+CREATE TABLE IF NOT EXISTS rainfall_data (
+    record_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    city_id INTEGER NOT NULL,
+    date DATE NOT NULL,
+    rainfall_mm DECIMAL(8, 2) NOT NULL CHECK(rainfall_mm >= 0),
+    temperature_c DECIMAL(5, 2),
+    humidity_percent INTEGER CHECK(humidity_percent BETWEEN 0 AND 100),
+    recorded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (city_id) REFERENCES cities(city_id) ON DELETE CASCADE,
+    UNIQUE(city_id, date)
+);
+
+-- Performance indexes
+CREATE INDEX IF NOT EXISTS idx_rainfall_date ON rainfall_data(date);
+CREATE INDEX IF NOT EXISTS idx_rainfall_city_date ON rainfall_data(city_id, date);
+CREATE INDEX IF NOT EXISTS idx_cities_continent ON cities(continent_name);
+
+-- =============================================================================
+-- 2. ANALYTICAL VIEWS
+-- =============================================================================
+
+-- Climate summary view for easier querying
+CREATE VIEW IF NOT EXISTS climate_summary AS
+SELECT 
+    c.continent_name,
+    c.city_name,
+    r.date,
+    strftime('%Y', r.date) as year,
+    strftime('%m', r.date) as month,
+    CASE strftime('%m', r.date)
+        WHEN '01' THEN 'January'   WHEN '02' THEN 'February'
+        WHEN '03' THEN 'March'     WHEN '04' THEN 'April'
+        WHEN '05' THEN 'May'       WHEN '06' THEN 'June'
+        WHEN '07' THEN 'July'      WHEN '08' THEN 'August'
+        WHEN '09' THEN 'September' WHEN '10' THEN 'October'
+        WHEN '11' THEN 'November'  WHEN '12' THEN 'December'
+    END as month_name,
+    CASE 
+        WHEN strftime('%m', r.date) IN ('12', '01', '02') THEN 'Winter'
+        WHEN strftime('%m', r.date) IN ('03', '04', '05') THEN 'Spring'
+        WHEN strftime('%m', r.date) IN ('06', '07', '08') THEN 'Summer'
+        ELSE 'Fall'
+    END as season,
+    r.rainfall_mm,
+    r.temperature_c,
+    r.humidity_percent
+FROM rainfall_data r
+JOIN cities c ON r.city_id = c.city_id;
+
+-- =============================================================================
+-- 3. BASIC AGGREGATION QUERIES
+-- =============================================================================
+
+-- Monthly rainfall averages by continent (for dashboard charts)
+SELECT 
+    c.continent_name,
+    strftime('%m', r.date) as month,
+    ROUND(AVG(r.rainfall_mm), 2) as avg_rainfall,
+    ROUND(MIN(r.rainfall_mm), 2) as min_rainfall,
+    ROUND(MAX(r.rainfall_mm), 2) as max_rainfall,
+    COUNT(*) as data_points
+FROM rainfall_data r
+JOIN cities c ON r.city_id = c.city_id
+WHERE r.date BETWEEN '2020-01-01' AND '2023-12-31'
+GROUP BY c.continent_name, month
+ORDER BY c.continent_name, month;
+
+-- Annual totals with ranking
+SELECT 
+    strftime('%Y', r.date) as year,
+    c.continent_name,
+    ROUND(SUM(r.rainfall_mm), 2) as total_rainfall,
+    RANK() OVER (PARTITION BY strftime('%Y', r.date) ORDER BY SUM(r.rainfall_mm) DESC) as rainfall_rank
+FROM rainfall_data r
+JOIN cities c ON r.city_id = c.city_id
+GROUP BY year, c.continent_name
+ORDER BY year, rainfall_rank;
+
+-- =============================================================================
+-- 4. ADVANCED WINDOW FUNCTIONS
+-- =============================================================================
+
+-- Trend analysis with moving averages and year-over-year comparisons
+WITH yearly_data AS (
+    SELECT 
+        strftime('%Y', r.date) as year,
+        c.continent_name,
+        SUM(r.rainfall_mm) as annual_rainfall,
+        AVG(r.temperature_c) as avg_temperature
+    FROM rainfall_data r
+    JOIN cities c ON r.city_id = c.city_id
+    GROUP BY year, c.continent_name
+)
+SELECT 
+    year,
+    continent_name,
+    annual_rainfall,
+    avg_temperature,
+    -- 3-year moving average
+    ROUND(AVG(annual_rainfall) OVER (
+        PARTITION BY continent_name 
+        ORDER BY year 
+        ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING
+    ), 2) as moving_avg_3yr,
+    -- Year-over-year percentage change
+    ROUND(
+        ((annual_rainfall - LAG(annual_rainfall, 1) OVER (
+            PARTITION BY continent_name 
+            ORDER BY year
+        )) * 100.0 / LAG(annual_rainfall, 1) OVER (
+            PARTITION BY continent_name 
+            ORDER BY year
+        )), 2
+    ) as yoy_change_percent,
+    -- Running total
+    SUM(annual_rainfall) OVER (
+        PARTITION BY continent_name 
+        ORDER BY year
+    ) as running_total,
+    -- Percentile ranking within continent
+    ROUND(PERCENT_RANK() OVER (
+        PARTITION BY continent_name 
+        ORDER BY annual_rainfall
+    ) * 100, 1) as percentile_rank
+FROM yearly_data
+ORDER BY continent_name, year;
+
+-- =============================================================================
+-- 5. COMPLEX AGGREGATIONS WITH CTE
+-- =============================================================================
+
+-- Global rainfall distribution analysis
+WITH continent_totals AS (
+    SELECT 
+        strftime('%Y', r.date) as year,
+        c.continent_name,
+        SUM(r.rainfall_mm) as total_rainfall,
+        COUNT(DISTINCT c.city_id) as cities_count,
+        AVG(r.rainfall_mm) as avg_daily_rainfall
+    FROM rainfall_data r
+    JOIN cities c ON r.city_id = c.city_id
+    WHERE strftime('%Y', r.date) = '2023'
+    GROUP BY year, c.continent_name
+),
+global_total AS (
+    SELECT 
+        year,
+        SUM(total_rainfall) as global_rainfall,
+        SUM(cities_count) as total_cities
+    FROM continent_totals
+    GROUP BY year
+)
+SELECT 
+    ct.continent_name,
+    ct.total_rainfall,
+    ct.cities_count,
+    ROUND(ct.avg_daily_rainfall, 2) as avg_daily_rainfall,
+    -- Percentage of global rainfall
+    ROUND((ct.total_rainfall * 100.0 / gt.global_rainfall), 2) as global_percentage,
+    -- Rainfall per city
+    ROUND(ct.total_rainfall / ct.cities_count, 2) as rainfall_per_city,
+    -- Comparison to global average
+    ROUND(
+        ((ct.avg_daily_rainfall - (gt.global_rainfall / 365.0 / gt.total_cities)) * 100.0 / 
+         (gt.global_rainfall / 365.0 / gt.total_cities)), 2
+    ) as vs_global_avg_percent
+FROM continent_totals ct
+CROSS JOIN global_total gt
+ORDER BY ct.total_rainfall DESC;
+
+-- =============================================================================
+-- 6. SEASONAL PATTERN ANALYSIS
+-- =============================================================================
+
+-- Seasonal rainfall patterns with statistical analysis
+WITH seasonal_data AS (
+    SELECT 
+        c.continent_name,
+        CASE 
+            WHEN strftime('%m', r.date) IN ('12', '01', '02') THEN 'Winter'
+            WHEN strftime('%m', r.date) IN ('03', '04', '05') THEN 'Spring'
+            WHEN strftime('%m', r.date) IN ('06', '07', '08') THEN 'Summer'
+            ELSE 'Fall'
+        END as season,
+        r.rainfall_mm
+    FROM rainfall_data r
+    JOIN cities c ON r.city_id = c.city_id
+    WHERE r.date >= '2020-01-01'
+)
+SELECT 
+    continent_name,
+    season,
+    COUNT(*) as data_points,
+    ROUND(AVG(rainfall_mm), 2) as avg_rainfall,
+    ROUND(MEDIAN(rainfall_mm), 2) as median_rainfall,
+    ROUND(MIN(rainfall_mm), 2) as min_rainfall,
+    ROUND(MAX(rainfall_mm), 2) as max_rainfall,
+    -- Standard deviation
+    ROUND(
+        SQRT(AVG((rainfall_mm - (SELECT AVG(rainfall_mm) FROM seasonal_data s2 
+                                 WHERE s2.continent_name = seasonal_data.continent_name 
+                                 AND s2.season = seasonal_data.season)) * 
+                (rainfall_mm - (SELECT AVG(rainfall_mm) FROM seasonal_data s3 
+                                 WHERE s3.continent_name = seasonal_data.continent_name 
+                                 AND s3.season = seasonal_data.season)))), 2
+    ) as std_deviation
+FROM seasonal_data
+GROUP BY continent_name, season
+ORDER BY continent_name, 
+    CASE season 
+        WHEN 'Winter' THEN 1 
+        WHEN 'Spring' THEN 2 
+        WHEN 'Summer' THEN 3 
+        ELSE 4 
+    END;
+
+-- =============================================================================
+-- 7. EXTREME WEATHER EVENT DETECTION
+-- =============================================================================
+
+-- Identify extreme rainfall events (95th percentile and above)
+WITH rainfall_percentiles AS (
+    SELECT 
+        continent_name,
+        PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY rainfall_mm) as p95_rainfall,
+        PERCENTILE_CONT(0.99) WITHIN GROUP (ORDER BY rainfall_mm) as p99_rainfall
+    FROM climate_summary
+    GROUP BY continent_name
+),
+extreme_events AS (
+    SELECT 
+        cs.continent_name,
+        cs.city_name,
+        cs.date,
+        cs.rainfall_mm,
+        rp.p95_rainfall,
+        rp.p99_rainfall,
+        CASE 
+            WHEN cs.rainfall_mm >= rp.p99_rainfall THEN 'Extreme (99th percentile)'
+            WHEN cs.rainfall_mm >= rp.p95_rainfall THEN 'Severe (95th percentile)'
+            ELSE 'Normal'
+        END as event_severity
+    FROM climate_summary cs
+    JOIN rainfall_percentiles rp ON cs.continent_name = rp.continent_name
+    WHERE cs.rainfall_mm >= rp.p95_rainfall
+)
+SELECT 
+    continent_name,
+    event_severity,
+    COUNT(*) as event_count,
+    ROUND(AVG(rainfall_mm), 2) as avg_rainfall_during_events,
+    MIN(date) as first_event_date,
+    MAX(date) as latest_event_date
+FROM extreme_events
+GROUP BY continent_name, event_severity
+ORDER BY continent_name, event_count DESC;
+
+-- =============================================================================
+-- 8. CORRELATIONS AND ADVANCED ANALYTICS
+-- =============================================================================
+
+-- Temperature-Rainfall correlation analysis
+WITH monthly_correlations AS (
+    SELECT 
+        c.continent_name,
+        strftime('%Y-%m', r.date) as year_month,
+        AVG(r.rainfall_mm) as avg_rainfall,
+        AVG(r.temperature_c) as avg_temperature,
+        AVG(r.humidity_percent) as avg_humidity
+    FROM rainfall_data r
+    JOIN cities c ON r.city_id = c.city_id
+    WHERE r.temperature_c IS NOT NULL 
+    AND r.humidity_percent IS NOT NULL
+    GROUP BY c.continent_name, year_month
+    HAVING COUNT(*) >= 10  -- Ensure sufficient data points
+)
+SELECT 
+    continent_name,
+    COUNT(*) as months_analyzed,
+    ROUND(AVG(avg_rainfall), 2) as overall_avg_rainfall,
+    ROUND(AVG(avg_temperature), 2) as overall_avg_temperature,
+    ROUND(AVG(avg_humidity), 2) as overall_avg_humidity,
+    -- Simple correlation coefficient approximation
+    ROUND(
+        (AVG(avg_rainfall * avg_temperature) - AVG(avg_rainfall) * AVG(avg_temperature)) /
+        (SQRT(AVG(avg_rainfall * avg_rainfall) - AVG(avg_rainfall) * AVG(avg_rainfall)) * 
+         SQRT(AVG(avg_temperature * avg_temperature) - AVG(avg_temperature) * AVG(avg_temperature))),
+        3
+    ) as rainfall_temp_correlation
+FROM monthly_correlations
+GROUP BY continent_name
+ORDER BY ABS(rainfall_temp_correlation) DESC;
+
+-- =============================================================================
+-- 9. DATA QUALITY AND PROFILING QUERIES
+-- =============================================================================
+
+-- Data quality assessment
+SELECT 
+    'Total Records' as metric,
+    COUNT(*) as value,
+    NULL as percentage
+FROM rainfall_data
+
+UNION ALL
+
+SELECT 
+    'Records with Missing Temperature',
+    COUNT(*),
+    ROUND(COUNT(*) * 100.0 / (SELECT COUNT(*) FROM rainfall_data), 2)
+FROM rainfall_data 
+WHERE temperature_c IS NULL
+
+UNION ALL
+
+SELECT 
+    'Records with Missing Humidity',
+    COUNT(*),
+    ROUND(COUNT(*) * 100.0 / (SELECT COUNT(*) FROM rainfall_data), 2)
+FROM rainfall_data 
+WHERE humidity_percent IS NULL
+
+UNION ALL
+
+SELECT 
+    'Zero Rainfall Days',
+    COUNT(*),
+    ROUND(COUNT(*) * 100.0 / (SELECT COUNT(*) FROM rainfall_data), 2)
+FROM rainfall_data 
+WHERE rainfall_mm = 0
+
+UNION ALL
+
+SELECT 
+    'High Rainfall Days (>100mm)',
+    COUNT(*),
+    ROUND(COUNT(*) * 100.0 / (SELECT COUNT(*) FROM rainfall_data), 2)
+FROM rainfall_data 
+WHERE rainfall_mm > 100;
+
+-- =============================================================================
+-- 10. PERFORMANCE OPTIMIZATION QUERIES
+-- =============================================================================
+
+-- Query to test index effectiveness
+EXPLAIN QUERY PLAN
+SELECT 
+    c.continent_name,
+    COUNT(*) as record_count,
+    AVG(r.rainfall_mm) as avg_rainfall
+FROM rainfall_data r
+JOIN cities c ON r.city_id = c.city_id
+WHERE r.date BETWEEN '2022-01-01' AND '2023-12-31'
+AND c.continent_name = 'Asia'
+GROUP BY c.continent_name;
+
+-- Database statistics for optimization
+SELECT 
+    name as table_name,
+    COUNT(*) as row_count
+FROM sqlite_master sm
+JOIN pragma_table_info(sm.name) pti
+WHERE sm.type = 'table'
+AND sm.name IN ('cities', 'rainfall_data')
+GROUP BY sm.name
+
+UNION ALL
+
+SELECT 
+    'Total Database Size (Pages)' as table_name,
+    page_count as row_count
+FROM pragma_page_count();
+
+-- =============================================================================
+-- END OF SQL SHOWCASE QUERIES
+-- =============================================================================

@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Global Climate Data Dashboard - SQL Showcase</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/3.9.1/chart.min.js"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+    <div class="container">
+        <header class="dashboard-header">
+            <h1>Global Climate Data Dashboard</h1>
+            <p class="subtitle">Interactive rainfall analysis powered by SQL queries</p>
+            <div class="tech-badges">
+                <span class="badge">SQL</span>
+                <span class="badge">Python</span>
+                <span class="badge">SQLite</span>
+                <span class="badge">JavaScript</span>
+                <span class="badge">Chart.js</span>
+            </div>
+        </header>
+
+        <div class="controls-panel">
+            <div class="control-group">
+                <label for="continent-select">Select Continent:</label>
+                <select id="continent-select">
+                    <option value="all">All Continents</option>
+                    <option value="North America">North America</option>
+                    <option value="South America">South America</option>
+                    <option value="Europe">Europe</option>
+                    <option value="Asia">Asia</option>
+                    <option value="Africa">Africa</option>
+                    <option value="Oceania">Oceania</option>
+                </select>
+            </div>
+
+            <div class="control-group">
+                <label for="year-range">Year Range:</label>
+                <div class="range-container">
+                    <input type="range" id="start-year" min="2000" max="2023" value="2000">
+                    <span id="start-year-label">2000</span>
+                    <span class="range-separator">to</span>
+                    <input type="range" id="end-year" min="2000" max="2023" value="2023">
+                    <span id="end-year-label">2023</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="dashboard-grid">
+            <div class="chart-container">
+                <h2>Monthly Rainfall Patterns</h2>
+                <p class="chart-description">Average monthly rainfall by selected region and time period</p>
+                <canvas id="rainfall-chart"></canvas>
+            </div>
+
+            <div class="chart-container">
+                <h2>Global Rainfall Distribution</h2>
+                <div class="pie-controls">
+                    <label for="pie-year-select">Year:</label>
+                    <select id="pie-year-select">
+                        <option value="2023">2023</option>
+                        <option value="2022">2022</option>
+                        <option value="2021">2021</option>
+                        <option value="2020">2020</option>
+                        <option value="2019">2019</option>
+                    </select>
+                </div>
+                <p class="chart-description">Percentage of global rainfall by continent</p>
+                <canvas id="distribution-chart"></canvas>
+            </div>
+
+            <div class="chart-container full-width">
+                <h2>Climate Trends Over Time</h2>
+                <p class="chart-description">Annual rainfall trends showing climate patterns</p>
+                <canvas id="trends-chart"></canvas>
+            </div>
+        </div>
+
+        <div class="sql-showcase">
+            <h2>SQL Queries Behind the Data</h2>
+            <div class="sql-tabs">
+                <button class="sql-tab active" data-query="monthly">Monthly Averages</button>
+                <button class="sql-tab" data-query="distribution">Global Distribution</button>
+                <button class="sql-tab" data-query="trends">Trend Analysis</button>
+            </div>
+            
+            <div class="sql-content">
+                <div class="sql-query active" data-query="monthly">
+                    <h3>Monthly Rainfall Averages Query</h3>
+                    <pre><code>-- Calculate average monthly rainfall by continent and year range
+SELECT 
+    c.continent_name,
+    strftime('%m', r.date) as month,
+    ROUND(AVG(r.rainfall_mm), 2) as avg_rainfall,
+    COUNT(*) as data_points
+FROM rainfall_data r
+JOIN cities c ON r.city_id = c.city_id
+WHERE r.date BETWEEN ? AND ?
+    AND (? = 'all' OR c.continent_name = ?)
+GROUP BY c.continent_name, month
+ORDER BY c.continent_name, month;</code></pre>
+                </div>
+
+                <div class="sql-query" data-query="distribution">
+                    <h3>Global Distribution Query</h3>
+                    <pre><code>-- Calculate percentage of global rainfall by continent for specific year
+WITH continent_totals AS (
+    SELECT 
+        c.continent_name,
+        SUM(r.rainfall_mm) as total_rainfall
+    FROM rainfall_data r
+    JOIN cities c ON r.city_id = c.city_id
+    WHERE strftime('%Y', r.date) = ?
+    GROUP BY c.continent_name
+),
+global_total AS (
+    SELECT SUM(total_rainfall) as global_rainfall
+    FROM continent_totals
+)
+SELECT 
+    ct.continent_name,
+    ct.total_rainfall,
+    ROUND((ct.total_rainfall * 100.0 / gt.global_rainfall), 2) as percentage
+FROM continent_totals ct
+CROSS JOIN global_total gt
+ORDER BY ct.total_rainfall DESC;</code></pre>
+                </div>
+
+                <div class="sql-query" data-query="trends">
+                    <h3>Trend Analysis Query</h3>
+                    <pre><code>-- Analyze yearly rainfall trends with moving averages
+WITH yearly_data AS (
+    SELECT 
+        strftime('%Y', r.date) as year,
+        c.continent_name,
+        SUM(r.rainfall_mm) as annual_rainfall
+    FROM rainfall_data r
+    JOIN cities c ON r.city_id = c.city_id
+    GROUP BY year, c.continent_name
+)
+SELECT 
+    year,
+    continent_name,
+    annual_rainfall,
+    AVG(annual_rainfall) OVER (
+        PARTITION BY continent_name 
+        ORDER BY year 
+        ROWS BETWEEN 2 PRECEDING AND 2 FOLLOWING
+    ) as moving_avg,
+    LAG(annual_rainfall, 1) OVER (
+        PARTITION BY continent_name 
+        ORDER BY year
+    ) as prev_year,
+    ROUND(
+        ((annual_rainfall - LAG(annual_rainfall, 1) OVER (
+            PARTITION BY continent_name 
+            ORDER BY year
+        )) * 100.0 / LAG(annual_rainfall, 1) OVER (
+            PARTITION BY continent_name 
+            ORDER BY year
+        )), 2
+    ) as year_over_year_change
+FROM yearly_data
+ORDER BY continent_name, year;</code></pre>
+                </div>
+            </div>
+        </div>
+
+        <div class="project-info">
+            <h2>Project Technical Details</h2>
+            <div class="info-grid">
+                <div class="info-card">
+                    <h3>Database Design</h3>
+                    <ul>
+                        <li>SQLite database with normalized schema</li>
+                        <li>Cities table with continent mapping</li>
+                        <li>Rainfall data with proper indexing</li>
+                        <li>Foreign key relationships</li>
+                    </ul>
+                </div>
+                <div class="info-card">
+                    <h3>SQL Techniques Used</h3>
+                    <ul>
+                        <li>Complex JOINs and aggregations</li>
+                        <li>Window functions for trends</li>
+                        <li>CTEs for readable queries</li>
+                        <li>Date functions and formatting</li>
+                    </ul>
+                </div>
+                <div class="info-card">
+                    <h3>Data Processing</h3>
+                    <ul>
+                        <li>Python SQLite integration</li>
+                        <li>Parameterized queries for security</li>
+                        <li>Data validation and cleaning</li>
+                        <li>JSON output for web display</li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <footer class="dashboard-footer">
+            <p>Built with SQL, Python, and JavaScript | Data simulated for demonstration purposes</p>
+            <a href="https://github.com/yourusername/sql-climate-dashboard" target="_blank" rel="noopener">View Source Code</a>
+        </footer>
+    </div>
+
+    <script src="script.js"></script>
+</body>
+</html>
